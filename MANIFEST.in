@@ -4,6 +4,7 @@ prune _freeze
 prune assets
 prune benchmarks
 prune cookbook
+prune scripts
 prune user_guide
 prune .github
 prune .vscode
