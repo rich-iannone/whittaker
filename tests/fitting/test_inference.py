@@ -652,8 +652,12 @@ class TestDerivativeInferenceEdgeCases:
     def test_smooth_derivatives_computes_v_beta_from_prior_weights(
         self, prior_weighted_fit
     ) -> None:
+        from dataclasses import replace
+
         mm, result, data = prior_weighted_fit
-        assert result.weights is None
+        # (A Gaussian fit stores its prior weights as its working weights, but a file saved by an
+        # earlier version may have only the prior weights)
+        result = replace(result, weights=None)
         assert result.prior_weights is not None
         results = smooth_derivatives(result, mm, "x", data)
         assert np.all(np.isfinite(results[0].derivative))
