@@ -331,16 +331,12 @@ def _smooth_test(
 
 
 def _combined_weights(fit: FitResult) -> NDArray | None:
-    """Combine IRLS working weights and prior weights."""
-    W_irls = fit.weights
-    pw = fit.prior_weights
-    if W_irls is not None and pw is not None:
-        return pw * W_irls
-    if W_irls is not None:
-        return W_irls
-    if pw is not None:
-        return pw
-    return None
+    """The working weights at convergence, with the prior weights already folded in."""
+    # (The fit's weights already include the prior weights, so they aren't applied again. A file
+    # saved by an earlier version may lack a Gaussian fit's weights, hence the fallback)
+    if fit.weights is not None:
+        return fit.weights
+    return fit.prior_weights
 
 
 def smooth_tests(
@@ -401,6 +397,8 @@ def parametric_tests(
     fit: FitResult,
     model: ModelMatrix,
     scale_known: bool,
+    *,
+    V_beta: NDArray | None = None,
 ) -> list[ParametricTestResult]:
     """Compute Wald tests for parametric (non-smooth) coefficients.
 
@@ -415,22 +413,25 @@ def parametric_tests(
         The model matrix used for fitting.
     scale_known:
         Whether the family has a known scale parameter.
+    V_beta:
+        The coefficient covariance matrix. If not given, the Bayesian covariance is computed from
+        `model.X`.
 
     Returns
     -------
     list[ParametricTestResult]
         One result per parametric coefficient (intercept + linear/interaction terms).
     """
-    X = model.X
-    V_beta = _bayesian_covariance(
-        X,
-        model.penalties,
-        fit.smoothing_params,
-        fit.scale,
-        W=_combined_weights(fit),
-    )
+    if V_beta is None:
+        V_beta = _bayesian_covariance(
+            model.X,
+            model.penalties,
+            fit.smoothing_params,
+            fit.scale,
+            W=_combined_weights(fit),
+        )
 
-    n = X.shape[0]
+    n = len(fit.fitted_values)
     residual_df = n - fit.edf_total
 
     results: list[ParametricTestResult] = []
