@@ -72,6 +72,11 @@ class FitResult:
         Trace of the hat (influence) matrix.
     residuals:
         Working residuals y − μ, shape `(n,)`.
+    weights:
+        Working weights at convergence, with the prior weights folded in (for a Gaussian, the prior
+        weights themselves). `None` for an unweighted Gaussian fit.
+    prior_weights:
+        The prior weights passed to the fit, or `None`.
     """
 
     coefficients: NDArray
@@ -784,6 +789,8 @@ def pirls_fit(
         dev = family.deviance(y, mu, weights=pw)
         n_iter = 1
         converged = True
+        # (For a Gaussian the working weights are the prior weights)
+        W_final = pw
     else:
         is_nb = isinstance(family, NegativeBinomial)
         max_outer = 20 if is_nb else 1
