@@ -72,7 +72,9 @@ scale estimate, and the total effective degrees of freedom. Adjusted $R^2$ penal
 complexity using the effective degrees of freedom rather than the raw parameter count, so it gives a
 fairer comparison between models of different flexibility:
 
-$$R^2_{\text{adj}} = 1 - (1 - R^2) \cdot \frac{n - 1}{n - \text{EDF} - 1}$$
+$$R^2_{\text{adj}} = 1 - (1 - R^2) \cdot \frac{n - 1}{n - \text{EDF}}$$
+
+Here EDF is the model's total, counting the intercept.
 
 Each field is accessible as a plain attribute, which makes it straightforward to build comparison
 tables or apply decision rules programmatically:
