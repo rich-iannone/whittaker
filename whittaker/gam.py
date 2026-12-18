@@ -888,7 +888,9 @@ class GAM:
             - `"confidence"`: interval for the mean response, reflecting uncertainty in $\eta$
               only.
             - `"prediction"`: interval for a new individual observation, adding the
-              response-distribution variance on top of the uncertainty in $\eta$.
+              response-distribution variance on top of the uncertainty in $\eta$. For a link
+              other than the identity, that variance is carried to the link scale by the delta
+              method before the interval is formed there and transformed back.
             - `"simultaneous"`: a band with `level` coverage for the *entire* curve
               simultaneously (via posterior simulation), rather than pointwise coverage.
             - `"credible"`: posterior credible interval for Bayesian fits (`method="VI"` or
@@ -1158,16 +1160,12 @@ class GAM:
         )
 
     def _combined_weights(self) -> NDArray | None:
-        """Combine IRLS working weights and prior weights into a single weight vector."""
-        W_irls = self._fit_result.weights
-        pw = self._fit_result.prior_weights
-        if W_irls is not None and pw is not None:
-            return pw * W_irls
-        if W_irls is not None:
-            return W_irls
-        if pw is not None:
-            return pw
-        return None
+        """The working weights at convergence, with the prior weights already folded in."""
+        # (The fit's weights already include the prior weights, so they aren't applied again. A
+        # file saved by an earlier version may lack a Gaussian fit's weights, hence the fallback)
+        if self._fit_result.weights is not None:
+            return self._fit_result.weights
+        return self._fit_result.prior_weights
 
     def _compute_interval(
         self,
@@ -1182,7 +1180,7 @@ class GAM:
         from scipy.stats import norm
         from scipy.stats import t as t_dist
 
-        n_obs = self._model_matrix.X.shape[0]
+        n_obs = self._n_obs()
         residual_df = n_obs - self._fit_result.edf_total
 
         if self._family.scale_known:
@@ -1191,8 +1189,11 @@ class GAM:
             q = t_dist.ppf(1.0 - (1.0 - level) / 2.0, df=max(residual_df, 1.0))
 
         if interval_type == "prediction":
+            # (The response's variance is carried to the link scale, where the interval is formed,
+            # by the delta method: Var(g(y)) ≈ g'(μ)² Var(y))
             mu_for_var = self._family.link_inverse(eta)
             response_var = self._family.variance(mu_for_var) * self._fit_result.scale
+            response_var = response_var * self._family.link_derivative(mu_for_var) ** 2
             total_se = np.sqrt(se_eta**2 + response_var)
         else:
             total_se = se_eta
@@ -1361,23 +1362,7 @@ class GAM:
 
         mm = self._model_matrix
         beta = self._fit_result.coefficients
-        sp = self._fit_result.smoothing_params
-        scale = self._fit_result.scale
-
-        X_train = mm.X
-        p = X_train.shape[1]
-        XtX = X_train.T @ X_train
-        S_total = np.zeros_like(XtX)
-        for lam, pen in zip(sp, mm.penalties, strict=False):
-            S_total += lam * pen
-        A = XtX + S_total
-        A = (A + A.T) * 0.5
-
-        eigvals, eigvecs = np.linalg.eigh(A)
-        tol = np.max(eigvals) * p * np.finfo(float).eps
-        keep = eigvals > tol
-        eigvals_inv = np.zeros_like(eigvals)
-        eigvals_inv[keep] = 1.0 / eigvals[keep]
+        V_beta = self._covariance_matrix()
 
         results: list[PartialDependenceResult] = []
         for idx, info in enumerate(mm.smooths):
@@ -1392,12 +1377,10 @@ class GAM:
                     info.term.variables[0]: x1_grid,
                     info.term.variables[1]: x2_grid,
                 }
-                n_grid = len(x_flat)
             else:
                 x_grid = _smooth_grid(info, n_points)
                 B_grid = info.basis.basis_matrix(x_grid)
                 x_dict = {info.term.variables[0]: x_grid}
-                n_grid = n_points
 
             has_by = info.by_var is not None
             if not has_by:
@@ -1406,14 +1389,10 @@ class GAM:
                 if constraint is not None and n_constrained < info.basis.n_basis:
                     B_grid = _apply_constraint(B_grid, constraint)
 
-            beta_j = beta[info.col_start : info.col_end]
-            f_j = B_grid @ beta_j
+            cs, ce = info.col_start, info.col_end
+            f_j = B_grid @ beta[cs:ce]
 
-            X_partial = np.zeros((n_grid, p))
-            X_partial[:, info.col_start : info.col_end] = B_grid
-
-            Xp_V = X_partial @ eigvecs
-            var_diag = np.sum(Xp_V**2 * eigvals_inv[np.newaxis, :], axis=1) * scale
+            var_diag = np.sum((B_grid @ V_beta[cs:ce, cs:ce]) * B_grid, axis=1)
             se_j = np.sqrt(np.maximum(var_diag, 0.0))
 
             edf_j = self._fit_result.edf[idx]
@@ -1741,7 +1720,7 @@ class GAM:
         self._check_fitted()
         if isinstance(self._fit_result, (VIResult, MCMCResult)):
             ll = self._posterior_mean_log_likelihood()
-            n = self._model_matrix.X.shape[0]
+            n = self._n_obs()
             return -2.0 * ll + np.log(n) * self._fit_result.edf_total
         assert self._fit_result.bic is not None
         return self._fit_result.bic
@@ -1754,18 +1733,19 @@ class GAM:
         dataclass. This is a convenience method that avoids calling each property individually.
 
         The adjusted R-squared is computed as
-        `1 - (1 - deviance_explained) * (n - 1) / (n - edf_total - 1)`, generalizing the classical
-        formula by using the effective degrees of freedom in place of the raw parameter count.
+        `1 - (1 - deviance_explained) * (n - 1) / (n - edf_total)`, generalizing the classical
+        formula by using the effective degrees of freedom (the intercept's among them) in place of
+        the raw parameter count. For an unpenalized Gaussian model it is the classical value.
 
         Returns
         -------
         GoodnessOfFit
         """
         self._check_fitted()
-        n = self._model_matrix.X.shape[0]
+        n = self._n_obs()
         dev_expl = self.deviance_explained
         edf_tot = self.edf_total
-        denom = n - edf_tot - 1.0
+        denom = n - edf_tot
         r_sq_adj = 1.0 - (1.0 - dev_expl) * (n - 1.0) / denom if denom > 0 else float("nan")
 
         try:
@@ -1929,19 +1909,11 @@ class GAM:
             Shape `(p, n)`, where `p` is the number of model coefficients.
         """
         self._check_fitted()
-        from whittaker.fitting.inference import _bayesian_covariance
 
         if isinstance(self._fit_result, (VIResult, MCMCResult)):
             return self._fit_result.draw(n, seed=seed)
 
-        W = self._combined_weights()
-        V_beta = _bayesian_covariance(
-            self._model_matrix.X,
-            self._model_matrix.penalties,
-            self._fit_result.smoothing_params,
-            self._fit_result.scale,
-            W=W,
-        )
+        V_beta = self._covariance_matrix()
         rng = np.random.default_rng(seed)
         V_beta = (V_beta + V_beta.T) * 0.5
         eigvals, eigvecs = np.linalg.eigh(V_beta)
@@ -1965,7 +1937,10 @@ class GAM:
 
         self._check_fitted()
         return parametric_tests(
-            self._require_fit_result(), self._model_matrix, self._family.scale_known
+            self._require_fit_result(),
+            self._model_matrix,
+            self._family.scale_known,
+            V_beta=self._covariance_matrix(),
         )
 
     def smooth_tests(self) -> list:
@@ -2036,7 +2011,7 @@ class GAM:
             deviance_explained=self.deviance_explained,
             scale=self.scale,
             edf_total=self._fit_result.edf_total,
-            n_obs=self._model_matrix.X.shape[0],
+            n_obs=self._n_obs(),
         )
 
     def simulate(
@@ -2077,7 +2052,6 @@ class GAM:
             observations in the prediction data.
         """
         self._check_fitted()
-        from whittaker.fitting.inference import _bayesian_covariance
 
         rng = np.random.default_rng(seed)
 
@@ -2095,14 +2069,7 @@ class GAM:
             # Draw directly from the Bayesian posterior (variational or MCMC samples)
             beta_draws = self._fit_result.draw(n_sim, seed=seed)
         else:
-            W = self._combined_weights()
-            V_beta = _bayesian_covariance(
-                self._model_matrix.X,
-                self._model_matrix.penalties,
-                self._fit_result.smoothing_params,
-                self._fit_result.scale,
-                W=W,
-            )
+            V_beta = self._covariance_matrix()
             V_beta = (V_beta + V_beta.T) * 0.5
 
             eigvals, eigvecs = np.linalg.eigh(V_beta)
@@ -2259,6 +2226,7 @@ class GAM:
         X = mm.X
         offset = mm.offset
         scale = self._fit_result.scale
+        pw = self._fit_result.prior_weights
 
         # For MCMC, use all stored draws directly; for VI, draw n_draws samples.
         if isinstance(self._fit_result, MCMCResult):
@@ -2278,13 +2246,13 @@ class GAM:
         n = len(y)
         log_lik = np.empty((n, S))
         for s in range(S):
-            log_lik[:, s] = self._family.log_lik_pointwise(y, mu_draws[:, s], scale)
+            log_lik[:, s] = self._family.log_lik_pointwise(y, mu_draws[:, s], scale, weights=pw)
 
         # Log-likelihood at posterior mean (for p_loo)
         mu_mean = self._family.link_inverse(
             X @ self._fit_result.coefficients + (offset if offset is not None else 0.0)
         )
-        lpd_full = self._family.log_lik_pointwise(y, mu_mean, scale)
+        lpd_full = self._family.log_lik_pointwise(y, mu_mean, scale, weights=pw)
 
         return compute_loo(log_lik, lpd_full)
 
@@ -2336,6 +2304,7 @@ class GAM:
         X = mm.X
         offset = mm.offset
         scale = self._fit_result.scale
+        pw = self._fit_result.prior_weights
 
         if isinstance(self._fit_result, MCMCResult):
             beta_draws = self._fit_result.samples
@@ -2352,7 +2321,7 @@ class GAM:
         n = len(y)
         log_lik = np.empty((n, S))
         for s in range(S):
-            log_lik[:, s] = self._family.log_lik_pointwise(y, mu_draws[:, s], scale)
+            log_lik[:, s] = self._family.log_lik_pointwise(y, mu_draws[:, s], scale, weights=pw)
 
         return compute_waic(log_lik)
 
@@ -2492,7 +2461,7 @@ class GAM:
             f"Formula:    {self._formula!r}",
             f"Family:     {self._family!r}",
             f"Inference:  {inference_label}",
-            f"Observations: {mm.n_obs}",
+            f"Observations: {self._n_obs()}",
             f"Coefficients: {mm.n_coefs}",
         ]
 
@@ -2850,6 +2819,11 @@ class GAM:
     def _check_fitted(self) -> None:
         if not self._fitted:
             raise RuntimeError("This GAM has not been fitted yet. Call .fit(data) first.")
+
+    def _n_obs(self) -> int:
+        """Number of observations the model was fitted to."""
+        # (Not `self._model_matrix.X.shape[0]`, as a `BigGAM` never materializes `X`)
+        return len(self._fit_result.fitted_values)
 
     def _require_fit_result(self) -> FitResult:
         """Return `_fit_result` narrowed to `FitResult`, raising for Bayesian fits."""
