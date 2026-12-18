@@ -192,6 +192,30 @@ class TestPredictionInterval:
         assert np.all(result.lower >= 0)
         assert np.all(result.upper >= 0)
 
+    @pytest.mark.parametrize("family", ["poisson", "gamma"])
+    def test_covers_new_observations_with_a_log_link(self, family):
+        # (The response's variance is put on the link scale before the interval is formed there,
+        # so about 90% of new observations fall in a 90% interval)
+        rng = np.random.default_rng(23)
+        n = 300
+        x = np.linspace(0, 1, n)
+        mu = np.exp(2.0 + np.sin(4 * x))
+        if family == "poisson":
+            gam = GAM("y ~ s(x)", family=Poisson()).fit({"x": x, "y": rng.poisson(mu)})
+            fitted = gam.predict({"x": x}).values
+            y_new = rng.poisson(fitted[:, None], size=(n, 2000))
+        else:
+            gam = GAM("y ~ s(x)", family=Gamma()).fit({"x": x, "y": rng.gamma(5.0, mu / 5.0)})
+            fitted = gam.predict({"x": x}).values
+            shape = 1.0 / gam.scale
+            y_new = rng.gamma(shape, fitted[:, None] / shape, size=(n, 2000))
+
+        pi = gam.predict({"x": x}, interval="prediction", level=0.9)
+        covered = (y_new >= pi.lower[:, None]) & (y_new <= pi.upper[:, None])
+
+        assert 0.85 < covered.mean() < 0.95
+        assert np.all(pi.upper < 3 * fitted + 10)
+
     def test_level_affects_width(self, fitted_gaussian, gaussian_data):
         pi_90 = fitted_gaussian.predict(gaussian_data, interval="prediction", level=0.90)
         pi_99 = fitted_gaussian.predict(gaussian_data, interval="prediction", level=0.99)
