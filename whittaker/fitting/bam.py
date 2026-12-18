@@ -484,6 +484,8 @@ def bam_fit(
         dev = family.deviance(y, mu, weights=pw)
         n_iter = 1
         converged = True
+        # (For a Gaussian the working weights are the prior weights)
+        W_final = pw
     else:
         is_nb = isinstance(family, NegativeBinomial)
         max_outer = 20 if is_nb else 1
