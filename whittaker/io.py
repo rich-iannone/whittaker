@@ -148,6 +148,17 @@ def _family_from_dict(d: dict[str, Any]) -> Family:
         return registry[cls_name]()
 
 
+# Arrays (at any depth) as nested lists, for the JSON metadata
+def _to_json_value(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {k: _to_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json_value(v) for v in value]
+    return value
+
+
 def _term_to_dict(term: Any) -> dict[str, Any]:
     if isinstance(term, SmoothTerm):
         d: dict[str, Any] = {
@@ -159,20 +170,7 @@ def _term_to_dict(term: Any) -> dict[str, Any]:
         }
         if term.by is not None:
             d["by"] = term.by
-        extra_serializable = {}
-        for k, v in term.extra.items():
-            if k == "xt" and isinstance(v, dict):
-                xt_clean = {}
-                for xk, xv in v.items():
-                    if isinstance(xv, np.ndarray):
-                        xt_clean[xk] = xv.tolist()
-                    else:
-                        xt_clean[xk] = xv
-                extra_serializable[k] = xt_clean
-            elif isinstance(v, np.ndarray):
-                extra_serializable[k] = v.tolist()
-            else:
-                extra_serializable[k] = v
+        extra_serializable = {k: _to_json_value(v) for k, v in term.extra.items()}
         if extra_serializable:
             d["extra"] = extra_serializable
         return d
@@ -194,7 +192,11 @@ def _term_from_dict(d: dict[str, Any]) -> Any:
             xt = extra["xt"]
             for xk, xv in xt.items():
                 if isinstance(xv, list) and xv and isinstance(xv[0], list):
-                    xt[xk] = np.array(xv)
+                    # (A list of 2-D arrays, like a soap film's boundary loops, or one array)
+                    if xv[0] and isinstance(xv[0][0], list):
+                        xt[xk] = [np.array(part) for part in xv]
+                    else:
+                        xt[xk] = np.array(xv)
         return SmoothTerm(
             variables=tuple(d["variables"]),
             smooth_type=d.get("smooth_type", "s"),
@@ -304,7 +306,40 @@ def _basis_from_state(state: dict[str, Any]) -> SmoothBasis:
             setattr(basis, attr, val)
         else:
             setattr(basis, attr, val)
+
+    # (A soap film's triangulation isn't saved, but is rebuilt from the same points, which gives the
+    # same triangles)
+    if isinstance(basis, SoapFilm) and basis._all_pts is not None:
+        from scipy.spatial import Delaunay
+
+        basis._tri = Delaunay(basis._all_pts)
     return basis
+
+
+# A basis state holds arrays at any depth (a tensor product's marginals are a list of states). Each
+# array goes into the archive under its own key, and the JSON keeps a reference to that key
+def _encode_arrays(value: Any, key: str, arrays: dict[str, NDArray]) -> Any:
+    if isinstance(value, np.ndarray):
+        arr_key = key
+        while arr_key in arrays:
+            arr_key += "_"
+        arrays[arr_key] = value
+        return {"__ndarray__": arr_key}
+    if isinstance(value, dict):
+        return {k: _encode_arrays(v, f"{key}_{k}", arrays) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_encode_arrays(v, f"{key}_{i}", arrays) for i, v in enumerate(value)]
+    return value
+
+
+def _decode_arrays(value: Any, data: Any) -> Any:
+    if isinstance(value, dict):
+        if "__ndarray__" in value:
+            return data[value["__ndarray__"]]
+        return {k: _decode_arrays(v, data) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_decode_arrays(v, data) for v in value]
+    return value
 
 
 def save_gam(model: Any, path: str | Path) -> None:
@@ -486,26 +521,9 @@ def save_gam(model: Any, path: str | Path) -> None:
             "by_level": si.by_level,
         }
 
-        basis_state = _basis_state(si.basis)
-        basis_json: dict[str, Any] = {}
-        for k, v in basis_state.items():
-            if isinstance(v, np.ndarray):
-                arr_key = f"smooth_{si_idx}_basis_{k}"
-                basis_arrays[arr_key] = v
-                basis_json[k] = {"__ndarray__": arr_key}
-            elif isinstance(v, dict) and any(isinstance(vv, np.ndarray) for vv in v.values()):
-                sub = {}
-                for sk, sv in v.items():
-                    if isinstance(sv, np.ndarray):
-                        arr_key = f"smooth_{si_idx}_basis_{k}_{sk}"
-                        basis_arrays[arr_key] = sv
-                        sub[sk] = {"__ndarray__": arr_key}
-                    else:
-                        sub[sk] = sv
-                basis_json[k] = sub
-            else:
-                basis_json[k] = v
-        si_dict["basis_state"] = basis_json
+        si_dict["basis_state"] = _encode_arrays(
+            _basis_state(si.basis), f"smooth_{si_idx}_basis", basis_arrays
+        )
         smooth_meta_list.append(si_dict)
 
     metadata["smooths"] = smooth_meta_list
@@ -558,7 +576,7 @@ def load_gam(path: str | Path) -> Any:
     from whittaker.gam import GAM
 
     path = Path(path)
-    data = np.load(path, allow_pickle=True)
+    data = np.load(path, allow_pickle=False)
 
     metadata = json.loads(str(data["__metadata__"][0]))
 
@@ -651,25 +669,7 @@ def load_gam(path: str | Path) -> Any:
 
     smooths = []
     for si_dict in metadata["smooths"]:
-        basis_json = si_dict["basis_state"]
-        basis_state: dict[str, Any] = {}
-        for k, v in basis_json.items():
-            if isinstance(v, dict) and "__ndarray__" in v:
-                basis_state[k] = data[v["__ndarray__"]]
-            elif isinstance(v, dict) and any(
-                isinstance(sv, dict) and "__ndarray__" in sv for sv in v.values()
-            ):
-                sub = {}
-                for sk, sv in v.items():
-                    if isinstance(sv, dict) and "__ndarray__" in sv:
-                        sub[sk] = data[sv["__ndarray__"]]
-                    else:
-                        sub[sk] = sv
-                basis_state[k] = sub
-            else:
-                basis_state[k] = v
-
-        basis = _basis_from_state(basis_state)
+        basis = _basis_from_state(_decode_arrays(si_dict["basis_state"], data))
         term = _term_from_dict(si_dict["term"])
 
         smooths.append(
@@ -863,7 +863,7 @@ def to_mgcv_dict(model: Any) -> dict[str, Any]:
         "deviance": fr.deviance,
         "null.deviance": fr.null_deviance,
         "aic": fr.aic,
-        "n": mm.n_obs,
+        "n": len(fr.fitted_values),
         "p": mm.n_coefs,
         "converged": fr.converged,
         "iter": fr.n_iter,
