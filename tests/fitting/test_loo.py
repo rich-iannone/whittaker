@@ -195,6 +195,28 @@ class TestLOOWithOffset:
         assert np.isfinite(result.elpd_loo)
 
 
+class TestLOOWithPriorWeights:
+    """The prior weights (here, a binomial's trials) count in each observation's log-likelihood."""
+
+    def test_binomial_trials(self):
+        from whittaker.families.binomial import Binomial
+
+        rng = np.random.default_rng(1)
+        n = 150
+        x = np.linspace(0, 1, n)
+        trials = rng.integers(5, 40, n).astype(float)
+        y = rng.binomial(trials.astype(int), 1 / (1 + np.exp(-np.sin(5 * x)))) / trials
+        data = {"x": x, "y": y}
+        model = GAM("y ~ s(x)", family=Binomial()).fit(data, method="VI", weights=trials)
+
+        result = model.loo(n_draws=500, seed=0)
+
+        # (`p_loo` is the log-likelihood at the posterior mean, less the ELPD)
+        log_lik = model._posterior_mean_log_likelihood()
+        assert result.elpd_loo + result.p_loo == pytest.approx(log_lik, rel=1e-6)
+        assert 1 < result.p_loo < 15
+
+
 class TestLOOErrors:
     def test_raises_for_frequentist(self, gaussian_data):
         gam = GAM("y ~ s(x)").fit(gaussian_data)
