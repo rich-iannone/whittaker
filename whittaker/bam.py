@@ -566,6 +566,35 @@ class BigGAM(GAM):
             cols = cols * block.by_weights[:, None]
         return cols
 
+    def _covariance_matrix(
+        self, *, unconditional: bool = False, W: NDArray | None = None
+    ) -> NDArray:
+        """Return the coefficient covariance matrix `V_p = scale * (X'WX + S_λ)^{-1}`.
+
+        `X'WX` is assembled from the discretized blocks (`self._model_matrix.X` is never
+        materialized). The unconditional covariance isn't available for a `BigGAM`, so
+        `unconditional=True` also returns `V_p`.
+        """
+        assert self._disc_model is not None
+        dm = self._disc_model
+        fit = self._fit_result
+
+        if W is None:
+            W = self._combined_weights()
+        XtWX = _compute_XtWX(dm, W if W is not None else np.ones(dm.n_obs))
+        p = dm.n_cols
+        S_total = np.zeros((p, p))
+        for lam, pen in zip(fit.smoothing_params, dm.penalties, strict=False):
+            S_total += lam * pen
+        A = XtWX + S_total
+        A = (A + A.T) * 0.5
+        eigvals, eigvecs = np.linalg.eigh(A)
+        tol = np.max(eigvals) * p * np.finfo(float).eps
+        eigvals_inv = np.zeros_like(eigvals)
+        keep = eigvals > tol
+        eigvals_inv[keep] = 1.0 / eigvals[keep]
+        return fit.scale * (eigvecs * eigvals_inv) @ eigvecs.T
+
     def smooth_tests(self):
         """Approximate significance tests for each smooth term.
 
@@ -591,24 +620,7 @@ class BigGAM(GAM):
         dm = self._disc_model
         fit = self._fit_result
 
-        w = fit.weights
-        if fit.prior_weights is not None and w is None:
-            w = fit.prior_weights
-        wt = w if w is not None else np.ones(dm.n_obs)
-
-        XtWX = _compute_XtWX(dm, wt)
-        p = dm.n_cols
-        S_total = np.zeros((p, p))
-        for lam, pen in zip(fit.smoothing_params, dm.penalties, strict=False):
-            S_total += lam * pen
-        A = XtWX + S_total
-        A = (A + A.T) * 0.5
-        eigvals, eigvecs = np.linalg.eigh(A)
-        tol = np.max(eigvals) * p * np.finfo(float).eps
-        eigvals_inv = np.zeros_like(eigvals)
-        keep = eigvals > tol
-        eigvals_inv[keep] = 1.0 / eigvals[keep]
-        V_beta = fit.scale * (eigvecs * eigvals_inv) @ eigvecs.T
+        V_beta = self._covariance_matrix()
 
         results = []
         block_map = {(b.col_start, b.col_end): b for b in dm.blocks}
