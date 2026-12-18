@@ -357,6 +357,14 @@ class TestConsistencyWithPredictTerms:
 
         npt.assert_allclose(pd_range, predict_range, rtol=0.15)
 
+    def test_poisson_se_matches_predict_terms(self) -> None:
+        # (The bands use the fit's working weights, as `predict()` does)
+        model = _poisson_model()
+        r = model.partial_dependence(n_points=50)[0]
+        terms = model.predict({"x": r.x["x"]}, type="terms", se=True)
+
+        npt.assert_allclose(r.se, terms.se["s(x, k=10)"], rtol=1e-8)
+
 
 class TestSEPositive:
     """Standard errors should be strictly positive."""
