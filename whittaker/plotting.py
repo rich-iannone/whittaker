@@ -59,23 +59,7 @@ def partial_effects(
 
     mm = model._model_matrix
     beta = model._fit_result.coefficients
-    sp = model._fit_result.smoothing_params
-    scale = model._fit_result.scale
-
-    X_train = mm.X
-    p = X_train.shape[1]
-    XtX = X_train.T @ X_train
-    S_total = np.zeros_like(XtX)
-    for lam, pen in zip(sp, mm.penalties, strict=False):
-        S_total += lam * pen
-    A = XtX + S_total
-    A = (A + A.T) * 0.5
-
-    eigvals, eigvecs = np.linalg.eigh(A)
-    tol = np.max(eigvals) * p * np.finfo(float).eps
-    keep = eigvals > tol
-    eigvals_inv = np.zeros_like(eigvals)
-    eigvals_inv[keep] = 1.0 / eigvals[keep]
+    V_beta = model._covariance_matrix()
 
     charts: list[alt.Chart | alt.LayerChart | alt.FacetChart | alt.HConcatChart] = []
 
@@ -83,14 +67,10 @@ def partial_effects(
         is_2d = len(info.term.variables) >= 2
 
         if is_2d:
-            chart = _partial_effect_2d(
-                info, idx, model, beta, eigvecs, eigvals_inv, scale, z_val, n_points
-            )
+            chart = _partial_effect_2d(info, idx, model, beta, V_beta, z_val, n_points)
             charts.append(chart)
         else:
-            chart = _partial_effect_1d(
-                info, idx, model, beta, eigvecs, eigvals_inv, scale, z_val, n_points
-            )
+            chart = _partial_effect_1d(info, idx, model, beta, V_beta, z_val, n_points)
             charts.append(chart)
 
     if len(charts) == 1:
@@ -103,9 +83,7 @@ def _partial_effect_1d(
     idx: int,
     model: GAM,
     beta: np.ndarray,
-    eigvecs: np.ndarray,
-    eigvals_inv: np.ndarray,
-    scale: float,
+    V_beta: np.ndarray,
     z_val: float,
     n_points: int,
 ) -> alt.Chart | alt.LayerChart | alt.FacetChart:
@@ -128,15 +106,10 @@ def _partial_effect_1d(
         if constraint is not None and n_constrained < info.basis.n_basis:
             B_grid = _apply_constraint(B_grid, constraint)
 
-    beta_j = beta[info.col_start : info.col_end]
-    f_j = B_grid @ beta_j
+    cs, ce = info.col_start, info.col_end
+    f_j = B_grid @ beta[cs:ce]
 
-    p_full = len(beta)
-    X_partial = np.zeros((n_points, p_full))
-    X_partial[:, info.col_start : info.col_end] = B_grid
-
-    Xp_V = X_partial @ eigvecs
-    var_diag = np.sum(Xp_V**2 * eigvals_inv[np.newaxis, :], axis=1) * scale
+    var_diag = np.sum((B_grid @ V_beta[cs:ce, cs:ce]) * B_grid, axis=1)
     se_j = np.sqrt(np.maximum(var_diag, 0.0))
 
     edf_j = model._fit_result.edf[idx]
@@ -187,9 +160,7 @@ def _partial_effect_2d(
     idx: int,
     model: GAM,
     beta: np.ndarray,
-    eigvecs: np.ndarray,
-    eigvals_inv: np.ndarray,
-    scale: float,
+    V_beta: np.ndarray,
     z_val: float,
     n_points: int,
 ) -> alt.Chart | alt.LayerChart | alt.HConcatChart:
@@ -215,16 +186,10 @@ def _partial_effect_2d(
         if constraint is not None and n_constrained < info.basis.n_basis:
             B_grid = _apply_constraint(B_grid, constraint)
 
-    beta_j = beta[info.col_start : info.col_end]
-    f_flat = B_grid @ beta_j
+    cs, ce = info.col_start, info.col_end
+    f_flat = B_grid @ beta[cs:ce]
 
-    n_grid = len(f_flat)
-    p_full = len(beta)
-    X_partial = np.zeros((n_grid, p_full))
-    X_partial[:, info.col_start : info.col_end] = B_grid
-
-    Xp_V = X_partial @ eigvecs
-    var_diag = np.sum(Xp_V**2 * eigvals_inv[np.newaxis, :], axis=1) * scale
+    var_diag = np.sum((B_grid @ V_beta[cs:ce, cs:ce]) * B_grid, axis=1)
     se_flat = np.sqrt(np.maximum(var_diag, 0.0))
 
     edf_j = model._fit_result.edf[idx]
