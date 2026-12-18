@@ -440,15 +440,17 @@ class TestBigGAMSmoothTests:
         assert any(":b" in label for label in labels)
 
     def test_smooth_tests_uses_prior_weights_when_irls_weights_absent(self):
-        """For a Gaussian fit with explicit prior weights, `fit.weights` (the IRLS working
-        weights) stays `None`, so `smooth_tests()` should fall back to `fit.prior_weights`."""
+        """A fit with prior weights but no working weights (as in a file saved by an earlier
+        version) falls back to `fit.prior_weights` in `smooth_tests()`."""
+        from dataclasses import replace
+
         rng = np.random.default_rng(23)
         n = 400
         x = np.linspace(0, 2 * np.pi, n)
         y = np.sin(x) + rng.normal(0, 0.2, n)
         model = BigGAM("y ~ s(x)")
         model.fit({"y": y, "x": x}, weights=np.ones(n))
-        assert model._fit_result.weights is None
+        model._fit_result = replace(model._fit_result, weights=None)
         assert model._fit_result.prior_weights is not None
         tests = model.smooth_tests()
         assert len(tests) == 1
@@ -465,6 +467,57 @@ class TestBigGAMSmoothTests:
         tests = model.smooth_tests()
         assert tests[0].p_value < 0.01
         assert tests[1].p_value > 0.05
+
+
+class TestBigGAMInference:
+    """The covariance-based methods inherited from `GAM` work without a materialized `X`."""
+
+    @pytest.fixture()
+    def fitted(self):
+        rng = np.random.default_rng(23)
+        n = 2000
+        x = rng.uniform(0, 1, n)
+        z = rng.uniform(0, 1, n)
+        y = np.sin(4 * x) + 0.5 * z + rng.normal(0, 0.3, n)
+        data = {"x": x, "z": z, "y": y}
+        return BigGAM("y ~ s(x) + z").fit(data), GAM("y ~ s(x) + z").fit(data)
+
+    def test_summary(self, fitted):
+        big, _ = fitted
+        text = str(big.summary())
+
+        assert "Observations: 2000" in text
+
+    def test_intervals(self, fitted):
+        big, gam = fitted
+        new = {"x": np.linspace(0.1, 0.9, 5), "z": np.full(5, 0.5)}
+        for interval in ["confidence", "prediction"]:
+            b = big.predict(new, interval=interval)
+            g = gam.predict(new, interval=interval)
+            assert np.all(np.isfinite(b.lower)) and np.all(np.isfinite(b.upper))
+            np.testing.assert_allclose(b.upper - b.lower, g.upper - g.lower, rtol=0.2)
+
+    def test_partial_dependence_se(self, fitted):
+        big, gam = fitted
+        r = big.partial_dependence(n_points=20)[0]
+        terms = big.predict({"x": r.x["x"], "z": np.zeros(20)}, type="terms", se=True)
+
+        np.testing.assert_allclose(r.se, terms.se["s(x)"], rtol=1e-8)
+        np.testing.assert_allclose(r.se, gam.partial_dependence(n_points=20)[0].se, rtol=0.2)
+
+    def test_n_obs_counts(self, fitted):
+        big, _ = fitted
+
+        assert big.gam_check(n_sim=10).n_obs == 2000
+        assert np.isfinite(big.goodness_of_fit().r_squared_adj)
+
+    def test_posterior_draws(self, fitted):
+        big, gam = fitted
+        sd_big = big.posterior_samples(2000, seed=1).std(axis=1)
+        sd_gam = gam.posterior_samples(2000, seed=1).std(axis=1)
+
+        # (The intercept's and the linear term's spread, which don't depend on the discretization)
+        np.testing.assert_allclose(sd_big[:2], sd_gam[:2], rtol=0.1)
 
 
 class TestBigGAMML:
