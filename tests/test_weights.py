@@ -383,3 +383,39 @@ class TestFitResultPriorWeights:
 
         assert gam._fit_result.prior_weights is not None
         np.testing.assert_array_equal(gam._fit_result.prior_weights, w)
+
+
+class TestWeightedStandardErrors:
+    """The prior weights count once in the coefficient covariance, not twice."""
+
+    def test_binomial_trials(self):
+        from whittaker.families import Binomial
+
+        rng = np.random.default_rng(1)
+        n = 120
+        x = np.linspace(0, 1, n)
+        trials = rng.integers(5, 40, n).astype(float)
+        y = rng.binomial(trials.astype(int), 1 / (1 + np.exp(-np.sin(5 * x)))) / trials
+        gam = GAM("y ~ s(x)", family=Binomial()).fit({"x": x, "y": y}, weights=trials)
+
+        mu = gam.fitted_values
+        X = gam._model_matrix.X
+        S = sum(
+            lam * pen
+            for lam, pen in zip(gam.smoothing_params, gam._model_matrix.penalties, strict=True)
+        )
+        V = np.linalg.pinv(X.T @ ((trials * mu * (1 - mu))[:, None] * X) + S)
+        se = gam.predict({"x": x}, type="link", se=True).se
+
+        np.testing.assert_allclose(se, np.sqrt(np.einsum("ij,jk,ik->i", X, V, X)), rtol=1e-6)
+
+    def test_gaussian_vi_posterior(self, gaussian_data):
+        # (For a Gaussian the VI posterior is the REML fit's Bayesian covariance, weights and all)
+        w = np.random.default_rng(2).uniform(0.2, 5.0, len(gaussian_data["y"]))
+        reml = GAM("y ~ s(x)").fit(gaussian_data, weights=w, method="REML")
+        vi = GAM("y ~ s(x)").fit(gaussian_data, weights=w, method="VI")
+
+        V = reml._covariance_matrix()
+        # (VI adds a 1e-8 jitter to the covariance before its Cholesky factorization)
+        np.testing.assert_allclose(vi._covariance_matrix(), V, atol=1e-4 * np.max(np.abs(V)))
+        np.testing.assert_allclose(vi.edf, reml.edf, rtol=1e-8)
