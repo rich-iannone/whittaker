@@ -238,6 +238,27 @@ model = wk.GAM("y ~ s(x)", family=Poisson()).fit(
 )
 ```
 
+### Running chains in parallel
+
+The chains run in parallel, each in its own process. On macOS and Windows, a new process starts by
+importing the script that launched it, so a script that fits an MCMC model should keep its work
+under an `if __name__ == "__main__":` guard. Without one, each chain's process runs the whole script
+again. Notebooks and the interactive interpreter don't need the guard.
+
+```python
+import whittaker as wk
+
+
+def main():
+    data = wk.load_dataset("mcycle")
+    model = wk.GAM("accel ~ s(times)").fit(data, method="MCMC")
+    print(model.summary())
+
+
+if __name__ == "__main__":
+    main()
+```
+
 ### Choosing a sampler
 
 Two samplers are available via the `sampler` key:
