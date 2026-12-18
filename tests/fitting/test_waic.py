@@ -289,3 +289,25 @@ class TestWAICPoisson:
         assert result.pointwise.shape == (n,)
         assert np.isfinite(result.waic)
         assert result.p_waic > 0
+
+
+class TestWAICWithPriorWeights:
+    """The prior weights (here, a binomial's trials) count in each observation's log-likelihood."""
+
+    def test_binomial_trials(self):
+        from whittaker.families.binomial import Binomial
+
+        rng = np.random.default_rng(1)
+        n = 150
+        x = np.linspace(0, 1, n)
+        trials = rng.integers(5, 40, n).astype(float)
+        y = rng.binomial(trials.astype(int), 1 / (1 + np.exp(-np.sin(5 * x)))) / trials
+        data = {"x": x, "y": y}
+        model = GAM("y ~ s(x)", family=Binomial()).fit(data, method="VI", weights=trials)
+
+        result = model.waic(n_draws=500, seed=0)
+
+        # (The ELPD is the log-likelihood less about `p_waic`, a few effective parameters)
+        log_lik = model._posterior_mean_log_likelihood()
+        assert 1 < result.p_waic < 15
+        assert log_lik - 3 * result.p_waic < result.elpd_waic < log_lik
