@@ -155,9 +155,25 @@ class TestAdjustedRSquared:
     def test_adj_r_squared_formula(self, reml_model, gaussian_data):
         gof = reml_model.goodness_of_fit()
         n = len(gaussian_data["y"])
-        expected = 1.0 - (1.0 - gof.deviance_explained) * (n - 1.0) / (n - gof.edf_total - 1.0)
+        expected = 1.0 - (1.0 - gof.deviance_explained) * (n - 1.0) / (n - gof.edf_total)
 
         np.testing.assert_allclose(gof.r_squared_adj, expected, atol=1e-12)
+
+    def test_adj_r_squared_matches_classical_for_a_linear_model(self):
+        # (The EDF of `y ~ x` is 2, the intercept's and the slope's, so the classical
+        # denominator `n - p - 1` has p = 1)
+        rng = np.random.default_rng(0)
+        n = 40
+        x = rng.uniform(0, 1, n)
+        y = 2 * x + rng.normal(0, 0.5, n)
+        gof = GAM("y ~ x").fit({"x": x, "y": y}).goodness_of_fit()
+
+        X = np.column_stack([np.ones(n), x])
+        beta = np.linalg.lstsq(X, y, rcond=None)[0]
+        r_sq = 1.0 - np.sum((y - X @ beta) ** 2) / np.sum((y - y.mean()) ** 2)
+        expected = 1.0 - (1.0 - r_sq) * (n - 1.0) / (n - 1.0 - 1.0)
+
+        np.testing.assert_allclose(gof.r_squared_adj, expected, rtol=1e-10)
 
 
 # ---------------------------------------------------------------------------
