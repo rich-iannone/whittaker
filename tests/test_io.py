@@ -596,6 +596,52 @@ class TestSaveLoadGAM:
         pred = loaded.predict(data)
         np.testing.assert_allclose(pred.values, model.predict(data).values, atol=1e-10)
 
+    @pytest.mark.parametrize("term", ["te(x1, x2)", "t2(x1, x2)", "ti(x1, x2)"])
+    def test_tensor_basis_roundtrip(self, term, tmp_path):
+        # (A tensor product's marginal bases hold arrays a level down, in a list)
+        rng = np.random.default_rng(23)
+        n = 300
+        x1, x2 = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
+        y = np.sin(3 * x1) * np.cos(2 * x2) + rng.normal(0, 0.1, n)
+        data = {"x1": x1, "x2": x2, "y": y}
+
+        model = GAM(f"y ~ {term}").fit(data, method="REML")
+        path = tmp_path / "tensor.npz"
+        save_gam(model, path)
+        loaded = load_gam(path)
+
+        grid = {"x1": rng.uniform(0, 1, 50), "x2": rng.uniform(0, 1, 50)}
+        np.testing.assert_allclose(
+            loaded.predict(grid).values, model.predict(grid).values, atol=1e-10
+        )
+
+    def test_soap_film_basis_roundtrip(self, tmp_path):
+        # (The boundary is a list of loops, and the triangulation is rebuilt when loading)
+        rng = np.random.default_rng(23)
+        n = 400
+        outer = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=float)
+        hole = np.array([[0.4, 0.4], [0.4, 0.6], [0.6, 0.6], [0.6, 0.4]], dtype=float)
+        knots = np.array([[0.2, 0.2], [0.2, 0.8], [0.8, 0.2], [0.8, 0.8], [0.5, 0.2], [0.5, 0.8]])
+        x1, x2 = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
+        keep = ~((np.abs(x1 - 0.5) < 0.1) & (np.abs(x2 - 0.5) < 0.1))
+        x1, x2 = x1[keep], x2[keep]
+        y = np.sin(3 * x1) + x2 + rng.normal(0, 0.1, len(x1))
+        data = {"x1": x1, "x2": x2, "y": y}
+        xt = {"boundary": [outer, hole], "knots": knots}
+        term = SmoothTerm(variables=("x1", "x2"), bs="so", extra={"xt": xt})
+
+        model = GAM(Formula(response="y", terms=[term])).fit(data)
+        path = tmp_path / "soap.npz"
+        save_gam(model, path)
+        loaded = load_gam(path)
+
+        np.testing.assert_allclose(
+            loaded.predict(data).values, model.predict(data).values, atol=1e-10
+        )
+        boundary = loaded._formula.terms[0].extra["xt"]["boundary"]
+        assert len(boundary) == 2
+        np.testing.assert_allclose(boundary[1], hole)
+
     def test_cox_ph_family_roundtrip(self, tmp_path):
         rng = np.random.default_rng(23)
         n = 200
