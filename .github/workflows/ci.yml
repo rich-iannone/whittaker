@@ -9,9 +9,13 @@ on:
       - main
   release:
     types: [published]
+  # A manual run is a release dry run: it lints, tests, and builds the distribution, but doesn't
+  # publish it
+  workflow_dispatch:
 
+# (A manual run gets its own group, so a push to the same branch doesn't cancel it)
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -56,7 +60,7 @@ jobs:
     name: Build distribution
     runs-on: ubuntu-latest
     needs: [lint, test]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,8 +70,10 @@ jobs:
           python-version: "3.12"
       - name: Build sdist and wheel
         run: |
-          pip install build
+          pip install build twine
           python -m build --sdist --wheel
+      - name: Check distribution metadata
+        run: twine check --strict dist/*
       - uses: actions/upload-artifact@v7
         with:
           name: dist
